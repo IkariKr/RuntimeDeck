@@ -16,6 +16,35 @@
       "model_id": "qwen2.5-27b-instruct",
       "context_size": "32K",
       "kv_quant": "K Q8_0 / V Q4_0",
+      "launch_params": [
+        {
+          "key": "ctx",
+          "label": "上下文 (tokens)",
+          "env": "RD_CTX",
+          "type": "select",
+          "role": "context_size",
+          "options": ["8192", "16384", "32768", "65536"],
+          "default": "32768"
+        },
+        {
+          "key": "ctk",
+          "label": "K 缓存量化",
+          "env": "RD_CTK",
+          "type": "select",
+          "role": "kv_k",
+          "options": ["f16", "q8_0"],
+          "default": "q8_0"
+        },
+        {
+          "key": "ctv",
+          "label": "V 缓存量化",
+          "env": "RD_CTV",
+          "type": "select",
+          "role": "kv_v",
+          "options": ["f16", "q8_0", "q5_1", "q4_0"],
+          "default": "q4_0"
+        }
+      ],
       "cwd": "C:\\Runtimes\\llama.cpp",
       "executable": "cmd.exe",
       "args": [

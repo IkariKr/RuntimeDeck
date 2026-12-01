@@ -4,7 +4,7 @@ import subprocess
 from unittest.mock import MagicMock, patch
 import pytest
 
-from runtime_deck.gpu import get_gpu_metrics, get_gpu_processes
+from runtime_deck.gpu import get_gpu_metrics, get_gpu_processes, get_system_memory
 
 
 def test_get_gpu_metrics_success():
@@ -122,3 +122,28 @@ def test_get_gpu_processes_handles_driver_error():
     assert processes == []
     assert errors
     assert "退出码 1" in errors[0]
+
+
+def test_get_system_memory_success():
+    """Verify system physical memory calculation and field extraction."""
+    mock_vm = MagicMock()
+    mock_vm.total = 64 * 1024 * 1024 * 1024
+    mock_vm.used = 32 * 1024 * 1024 * 1024
+    mock_vm.available = 32 * 1024 * 1024 * 1024
+    mock_vm.percent = 50.0
+
+    mem = get_system_memory(virtual_memory_fn=lambda: mock_vm)
+    assert mem is not None
+    assert mem["total_mb"] == 65536
+    assert mem["used_mb"] == 32768
+    assert mem["free_mb"] == 32768
+    assert mem["percent"] == 50.0
+
+
+def test_get_system_memory_failure_returns_none():
+    """Verify graceful degradation to None when psutil raises an exception."""
+    def failing_fn():
+        raise RuntimeError("OS memory counter failed")
+
+    mem = get_system_memory(virtual_memory_fn=failing_fn)
+    assert mem is None

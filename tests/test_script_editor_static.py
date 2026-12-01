@@ -153,3 +153,21 @@ def test_editor_styles_cover_dark_theme_responsive_and_focus(css_content: str):
     assert "@media (max-width: 480px)" in css_content
     assert "@media (max-width: 360px)" in css_content
     assert "prefers-reduced-motion" in css_content
+
+
+def test_profile_dropdown_sorted_alphabetically(js_content: str):
+    """The profile selector must sort model presets alphabetically."""
+    assert "function getSortedProfileKeys(profiles)" in js_content
+    assert "localeCompare" in js_content
+    assert "getSortedProfileKeys" in js_content
+
+
+def test_memory_monitoring_in_static_assets(html_content: str, js_content: str, css_content: str):
+    """Static assets must render system RAM cards and instance RSS memory metrics."""
+    assert "硬件与内存指标" in html_content
+    assert ".gpu-card.memory-card" in css_content
+    assert "grid-column: 1 / -1" in css_content
+    assert "function renderMemoryCard()" in js_content
+    assert "系统内存 (RAM)" in js_content
+    assert "物理内存(RSS)" in js_content
+    assert "gpuContainer.innerHTML = memoryCardHtml + gpuCardsHtml;" in js_content

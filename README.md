@@ -225,6 +225,32 @@ Hover over the editor to reveal the compact text search bar, or press `Ctrl+F` (
 
 The response exposes only the Profile ID, script filename, language, content, revision, and editability; it never returns the server-side absolute path. A stale revision returns HTTP `409` and leaves the external file untouched. Profiles without a configured Batch script are shown as read-only.
 
+## Launch Parameters (Declarative Forms)
+
+A Profile may declare an optional `launch_params` array. When present, the start panel renders one form field per entry below the Profile selector, letting the user adjust things like context size or KV cache quantization per launch — without editing the Batch script.
+
+```json
+"launch_params": [
+  {
+    "key": "ctx",
+    "label": "Context (tokens)",
+    "env": "RD_CTX",
+    "type": "select",
+    "role": "context_size",
+    "options": ["8192", "32768", "65536"],
+    "default": "65536"
+  }
+]
+```
+
+- `env` names the environment variable injected into the launcher process; the launcher script reads it with its own fallback default (e.g. `if defined RD_CTX set "CTX=%RD_CTX%"`).
+- `type` is `select` (requires non-empty `options`), `int` (free numeric input bounded by optional `min`/`max`), or `bool` (renders enable/disable, env value `1`/`0`).
+- `role` (optional, one of `context_size`, `kv_k`, `kv_v`) marks which parameters feed the instance card's context-size and KV-quant labels, so the card reflects the values the instance was actually started with instead of the static Profile metadata.
+
+**Automatic derivation (no declaration needed).** Profiles without `launch_params` get their form derived from the launcher script itself: `parse_script_launch_hints` scans the llama-server invocation line for `--ctx-size` / `--cache-type-k` / `--cache-type-v` (literal values or `%VAR%` defaults resolved from `set "VAR=..."` lines) and emits the same schema shape with a `flag` field. This requires the script to forward `%*` to the llama-server command line; the resolved values are appended as trailing CLI arguments and win via llama.cpp's last-flag-wins parsing. `--port` is deliberately never offered (it participates in instance identity markers). The hints are exposed on the script API as `launch_param_hints` and validated by the same whitelist at start time.
+
+Validation is a strict whitelist: keys must be declared, `select` values must be in `options`, and unknown keys are rejected with HTTP `400` — client input can never introduce arbitrary environment content. `POST /api/instances/start` (and the v1 start endpoint) accept the optional `params` object; the response echoes the effective values as `params_applied`, and the instance record stores them under `launch_params` for audit. Profiles without `launch_params` behave exactly as before.
+
 ---
 
 ## Safe Deployment & Network Boundaries

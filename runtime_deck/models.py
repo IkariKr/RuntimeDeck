@@ -49,13 +49,15 @@ class ProfileConfig(BaseModel):
     model_id: Optional[str] = None
     context_size: Optional[str] = None
     kv_quant: Optional[str] = None
+    category: Optional[str] = None
+    tags: List[str] = Field(default_factory=list)
 
     @field_validator("port", mode="before")
     @classmethod
     def normalize_port(cls, v: Any) -> Optional[int]:
         return _coerce_port(v)
 
-    @field_validator("model_id", "context_size", "kv_quant", mode="before")
+    @field_validator("model_id", "context_size", "kv_quant", "category", mode="before")
     @classmethod
     def normalize_metadata(cls, v: Any) -> Optional[str]:
         return _coerce_meta_str(v)
@@ -63,6 +65,7 @@ class ProfileConfig(BaseModel):
 
 class AppConfig(BaseModel):
     gpus: Dict[str, GpuConfig] = Field(default_factory=dict)
+    groups: List[str] = Field(default_factory=list)
     profiles: Dict[str, ProfileConfig] = Field(default_factory=dict)
 
 
@@ -73,6 +76,13 @@ class GpuMetric(BaseModel):
     used_mb: int
     total_mb: int
     util_percent: int
+
+
+class MemoryMetric(BaseModel):
+    total_mb: int
+    used_mb: int
+    free_mb: int
+    percent: float
 
 
 class GpuProcess(BaseModel):
@@ -124,6 +134,7 @@ class InstanceRecord(BaseModel):
     model_id: Optional[str] = None
     context_size: Optional[str] = None
     kv_quant: Optional[str] = None
+    launch_params: Optional[Dict[str, str]] = None
     port: Optional[int] = None
 
     @field_validator("port", mode="before")
@@ -153,7 +164,9 @@ class InstanceView(BaseModel):
     model_id: Optional[str] = None
     context_size: Optional[str] = None
     kv_quant: Optional[str] = None
+    launch_params: Optional[Dict[str, str]] = None
     port: Optional[int] = None
+    memory_rss_mb: Optional[int] = None
     is_alive: bool
     identity_status: str  # "match" | "mismatch" | "not_found" | "error"
     is_legacy: bool = False
@@ -173,6 +186,7 @@ class StatusResponse(BaseModel):
     gpus: List[GpuMetric]
     instances: Dict[str, InstanceView]
     errors: List[str]
+    memory: Optional[MemoryMetric] = None
 
 
 class PortConflictDetail(BaseModel):
@@ -190,12 +204,14 @@ class StartRequest(BaseModel):
     gpu: Optional[str] = None
     force_clean_port: bool = False
     expected_port_pid: Optional[int] = None
+    params: Optional[Dict[str, Any]] = None
 
 
 class StartResponse(BaseModel):
     status: str = "success"
     instance_id: str
     pid: int
+    params_applied: Optional[Dict[str, str]] = None
 
 
 class StopResponse(BaseModel):
@@ -209,6 +225,52 @@ class DeleteProfileResponse(BaseModel):
     status: str = "success"
     message: str
     profile_id: str
+
+
+class CreateGroupRequest(BaseModel):
+    name: str
+
+
+class RenameGroupRequest(BaseModel):
+    new_name: str
+
+
+class ReorderGroupsRequest(BaseModel):
+    groups: List[str]
+
+
+class GroupsResponse(BaseModel):
+    status: str = "success"
+    message: str = ""
+    groups: List[str] = Field(default_factory=list)
+    unassigned_count: Optional[int] = None
+
+
+class AssignProfileGroupRequest(BaseModel):
+    category: Optional[str] = None
+
+
+class AssignProfileGroupResponse(BaseModel):
+    status: str = "success"
+    message: str = ""
+    profile_id: str
+    category: Optional[str] = None
+    groups: List[str] = Field(default_factory=list)
+
+
+class SaveProfileLaunchDefaultsRequest(BaseModel):
+    default_gpu: Optional[str] = None
+    params: Dict[str, Any] = Field(default_factory=dict)
+
+
+class SaveProfileLaunchDefaultsResponse(BaseModel):
+    status: str = "success"
+    message: str = ""
+    profile_id: str
+    default_gpu: Optional[str] = None
+    params_saved: Dict[str, str] = Field(default_factory=dict)
+    context_size: Optional[str] = None
+    kv_quant: Optional[str] = None
 
 
 # ---- Stable v1 API Models ----
@@ -242,6 +304,7 @@ class V1StartRequest(BaseModel):
     gpu: Optional[str] = None
     force_clean_port: bool = False
     expected_port_pid: Optional[int] = None
+    params: Optional[Dict[str, Any]] = None
 
 
 # ---- Controlled Profile Script API Models ----
@@ -255,6 +318,7 @@ class ScriptResponse(BaseModel):
     content: str = ""
     revision: Optional[str] = None
     editable: bool = False
+    launch_param_hints: Optional[List[Dict[str, Any]]] = None
 
 
 class ScriptSaveRequest(BaseModel):

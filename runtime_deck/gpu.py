@@ -63,6 +63,26 @@ def get_gpu_metrics(command_override: Optional[List[str]] = None) -> Tuple[List[
     return gpus, errors
 
 
+def get_system_memory(virtual_memory_fn: Optional[Any] = None) -> Optional[Dict[str, Any]]:
+    """
+    Collect system physical memory (RAM) metrics using psutil.virtual_memory.
+    Returns:
+        dict with total_mb, used_mb, free_mb, percent, or None if collection fails.
+    """
+    try:
+        fn = virtual_memory_fn or psutil.virtual_memory
+        vm = fn()
+        return {
+            "total_mb": int(vm.total / (1024 * 1024)),
+            "used_mb": int(vm.used / (1024 * 1024)),
+            "free_mb": int(vm.available / (1024 * 1024)),
+            "percent": round(float(vm.percent), 1),
+        }
+    except Exception as e:
+        logger.warning("采集系统内存失败: %s", e)
+        return None
+
+
 def _parse_optional_int(value: str) -> Optional[int]:
     """Parse nvidia-smi numeric fields while tolerating unavailable values."""
     normalized = value.strip().lower()

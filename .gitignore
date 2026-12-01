@@ -23,6 +23,7 @@ logs/
 # Local hardware / path configurations (use runtimes.example.json for VCS)
 runtimes.json
 runtimes.local.json
+runtimes.backup-*.json
 
 # IDEs and OS files
 .vscode/

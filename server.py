@@ -11,17 +11,35 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from runtime_deck.config import delete_profile_config, load_raw_config
-from runtime_deck.gpu import get_gpu_metrics, get_gpu_processes
+from runtime_deck.config import (
+    assign_profile_group_config,
+    collect_config_groups,
+    create_group_config,
+    delete_group_config,
+    delete_profile_config,
+    load_raw_config,
+    rename_group_config,
+    reorder_groups_config,
+    save_profile_launch_defaults_config,
+)
+from runtime_deck.gpu import get_gpu_metrics, get_gpu_processes, get_system_memory
 from runtime_deck.models import (
+    AssignProfileGroupRequest,
+    AssignProfileGroupResponse,
+    CreateGroupRequest,
     DeleteProfileResponse,
     GpuProcessesResponse,
     GpuProcess,
+    GroupsResponse,
     InstanceView,
     KillGpuProcessRequest,
     KillGpuProcessResponse,
     PortConflictDetail,
+    RenameGroupRequest,
+    ReorderGroupsRequest,
     RuntimeKind,
+    SaveProfileLaunchDefaultsRequest,
+    SaveProfileLaunchDefaultsResponse,
     StartRequest,
     StartResponse,
     StatusResponse,
@@ -52,6 +70,13 @@ from runtime_deck.process import (
     wait_process_exit,
 )
 from runtime_deck.security import redact_command_line, safe_error_detail
+from runtime_deck.launch_params import (
+    LaunchParamError,
+    format_context_size_label,
+    format_kv_quant_label,
+    parse_script_launch_hints,
+    resolve_launch_params,
+)
 from runtime_deck.scripts import (
     ScriptConflictError,
     ScriptError,
@@ -270,6 +295,7 @@ def index():
 def get_status():
     state = state_manager.load_state()
     gpus, errors = get_gpu_metrics()
+    memory = get_system_memory()
 
     safe_errors = [safe_error_detail(e) for e in errors]
 
@@ -283,9 +309,16 @@ def get_status():
         if is_legacy_wrapper_state(inst):
             continue
 
-        identity_status, _ = check_process_identity(inst["pid"], inst.get("create_time", 0))
+        identity_status, proc = check_process_identity(inst["pid"], inst.get("create_time", 0))
         if identity_status != "match":
             continue
+
+        rss_mb: Optional[int] = None
+        if proc is not None:
+            try:
+                rss_mb = int(proc.memory_info().rss / (1024 * 1024))
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                rss_mb = None
 
         prof_meta = profiles_cfg.get(inst.get("profile"), {}) if isinstance(profiles_cfg, dict) else {}
         model_id = inst.get("model_id") or prof_meta.get("model_id")
@@ -310,7 +343,9 @@ def get_status():
             model_id=model_id,
             context_size=context_size,
             kv_quant=kv_quant,
+            launch_params=inst.get("launch_params"),
             port=port,
+            memory_rss_mb=rss_mb,
             is_alive=True,
             identity_status="match",
             is_legacy=False,
@@ -320,13 +355,16 @@ def get_status():
         "gpus": gpus,
         "instances": view_instances,
         "errors": safe_errors,
+        "memory": memory,
     }
 
 
 # 2. Query configuration presets (read-only)
 @app.get("/api/config")
 def get_config():
-    return get_current_config()
+    cfg = dict(get_current_config())
+    cfg["groups"] = collect_config_groups(cfg)
+    return cfg
 
 
 def _gpu_for_index(gpu_index: int) -> Dict[str, Any]:
@@ -424,13 +462,33 @@ def _internal_start_profile(
     target_gpu: Optional[str] = None,
     force_clean_port: bool = False,
     expected_port_pid: Optional[int] = None,
-) -> Tuple[str, int]:
+    params: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, int, Optional[Dict[str, str]]]:
     cfg = get_current_config()
     profiles = cfg.get("profiles", {})
     if profile_name not in profiles:
         raise HTTPException(status_code=400, detail="未知的 Profile 预设")
 
     p = profiles[profile_name]
+
+    # Launch-param schema: declared launch_params win; otherwise auto-parse
+    # the referenced launcher script (requires %* forwarding for the parsed
+    # flags to actually take effect — parse_script_launch_hints enforces this).
+    launch_schema = None
+    if not p.get("launch_params"):
+        try:
+            script_doc = read_script(p)
+            launch_schema = parse_script_launch_hints(script_doc.content) if script_doc is not None else None
+        except ScriptError:
+            launch_schema = None
+
+    # Whitelisted launch params -> env overrides and/or trailing CLI args
+    try:
+        param_env, param_extra_args, param_effective, param_roles = resolve_launch_params(
+            p, params, profile_name=profile_name, schema_override=launch_schema
+        )
+    except LaunchParamError as e:
+        raise HTTPException(status_code=400, detail=f"启动参数校验失败: {e}")
     target_gpu_key = target_gpu or p.get("default_gpu", "3080")
     gpus_map = cfg.get("gpus", {})
     gpu_info = gpus_map.get(target_gpu_key)
@@ -500,8 +558,9 @@ def _internal_start_profile(
     env = os.environ.copy()
     env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     env["CUDA_VISIBLE_DEVICES"] = gpu_info.get("uuid", "")
+    env.update(param_env)
 
-    cmd = [p["executable"]] + p.get("args", [])
+    cmd = [p["executable"]] + p.get("args", []) + param_extra_args
     cwd = p.get("cwd")
 
     # Capture system PID baseline right before launch (fail closed if capture fails)
@@ -604,6 +663,16 @@ def _internal_start_profile(
             redacted_cmdline = ""
 
     inst_id = f"inst_{real_pid}"
+    # Effective labels: declared launch params (roles) override static profile metadata,
+    # so the dashboard card always reflects what the instance was actually started with.
+    context_size_label = p.get("context_size")
+    if param_roles.get("context_size"):
+        context_size_label = format_context_size_label(param_roles["context_size"])
+    kv_quant_label = p.get("kv_quant")
+    effective_kv_label = format_kv_quant_label(param_roles.get("kv_k"), param_roles.get("kv_v"))
+    if effective_kv_label:
+        kv_quant_label = effective_kv_label
+
     with state_manager.lock:
         state = state_manager.load_state()
         # State record NEVER saves raw command_line, only redacted
@@ -622,14 +691,15 @@ def _internal_start_profile(
             "launcher_create_time": launcher_create_time if is_wrapper else None,
             "launcher_executable": launcher_exe if is_wrapper else None,
             "model_id": p.get("model_id"),
-            "context_size": p.get("context_size"),
-            "kv_quant": p.get("kv_quant"),
+            "context_size": context_size_label,
+            "kv_quant": kv_quant_label,
+            "launch_params": param_effective or None,
             "port": resolve_profile_port(p),
         }
         state_manager.save_state_atomic(state)
 
     logger.info(f"已显式拉起实例: {inst_id} (PID: {real_pid}) 绑定显卡 {target_gpu_key}")
-    return inst_id, real_pid
+    return inst_id, real_pid, (param_effective or None)
 
 
 def _profile_for_script(profile_id: str) -> Dict[str, Any]:
@@ -648,6 +718,12 @@ def _script_response(profile_id: str, document: Any) -> ScriptResponse:
     """Convert an internal script document into the path-free API shape."""
     if document is None:
         return ScriptResponse(profile_id=profile_id, content="", editable=False)
+    hints: Optional[List[Dict[str, Any]]] = None
+    try:
+        parsed = parse_script_launch_hints(document.content)
+        hints = parsed or None
+    except Exception:
+        hints = None
     return ScriptResponse(
         profile_id=profile_id,
         filename=document.filename,
@@ -655,6 +731,7 @@ def _script_response(profile_id: str, document: Any) -> ScriptResponse:
         content=document.content,
         revision=document.revision,
         editable=document.editable,
+        launch_param_hints=hints,
     )
 
 
@@ -749,16 +826,131 @@ def delete_profile_endpoint(profile_id: str):
         raise HTTPException(status_code=500, detail=safe_error_detail("删除 Profile 配置失败")) from exc
 
 
+# 2d. Profile group management (persisted in runtimes.json)
+@app.post("/api/groups", response_model=GroupsResponse)
+def create_group_endpoint(req: CreateGroupRequest):
+    """Create a new profile group in runtimes.json."""
+    try:
+        groups = create_group_config(CONFIG_FILE, req.name)
+        return GroupsResponse(status="success", message=f"已新建分组「{req.name.strip()}」", groups=groups)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_detail(str(exc))) from exc
+    except Exception as exc:
+        logger.error(f"新建分组失败: {exc}")
+        raise HTTPException(status_code=500, detail=safe_error_detail("新建分组失败")) from exc
+
+
+@app.put("/api/groups/order", response_model=GroupsResponse)
+def reorder_groups_endpoint(req: ReorderGroupsRequest):
+    """Update display order of profile groups in runtimes.json."""
+    try:
+        groups = reorder_groups_config(CONFIG_FILE, req.groups)
+        return GroupsResponse(status="success", message="已更新分组排序", groups=groups)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_detail(str(exc))) from exc
+    except Exception as exc:
+        logger.error(f"更新分组排序失败: {exc}")
+        raise HTTPException(status_code=500, detail=safe_error_detail("更新分组排序失败")) from exc
+
+
+@app.patch("/api/groups/{group_name}", response_model=GroupsResponse)
+def rename_group_endpoint(group_name: str, req: RenameGroupRequest):
+    """Rename a profile group and migrate assigned profiles."""
+    try:
+        groups = rename_group_config(CONFIG_FILE, group_name, req.new_name)
+        return GroupsResponse(
+            status="success",
+            message=f"已将分组「{group_name}」重命名为「{req.new_name.strip()}」",
+            groups=groups,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=safe_error_detail(str(exc.args[0]))) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_detail(str(exc))) from exc
+    except Exception as exc:
+        logger.error(f"重命名分组失败: {exc}")
+        raise HTTPException(status_code=500, detail=safe_error_detail("重命名分组失败")) from exc
+
+
+@app.delete("/api/groups/{group_name}", response_model=GroupsResponse)
+def delete_group_endpoint(group_name: str):
+    """Delete a profile group and unassign its profiles (profiles are kept)."""
+    try:
+        groups, unassigned = delete_group_config(CONFIG_FILE, group_name)
+        return GroupsResponse(
+            status="success",
+            message=f"已删除分组「{group_name}」，{unassigned} 个预设已移至未分组",
+            groups=groups,
+            unassigned_count=unassigned,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=safe_error_detail(str(exc.args[0]))) from exc
+    except Exception as exc:
+        logger.error(f"删除分组失败: {exc}")
+        raise HTTPException(status_code=500, detail=safe_error_detail("删除分组失败")) from exc
+
+
+@app.patch("/api/profiles/{profile_id}/group", response_model=AssignProfileGroupResponse)
+def assign_profile_group_endpoint(profile_id: str, req: AssignProfileGroupRequest):
+    """Manually assign or clear a profile's group in runtimes.json."""
+    try:
+        category, groups = assign_profile_group_config(CONFIG_FILE, profile_id, req.category)
+        msg = f"已将预设归入分组「{category}」" if category else "已将该预设设为未分组"
+        return AssignProfileGroupResponse(
+            status="success",
+            message=msg,
+            profile_id=profile_id,
+            category=category,
+            groups=groups,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=safe_error_detail(str(exc.args[0]))) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_detail(str(exc))) from exc
+    except Exception as exc:
+        logger.error(f"更新预设分组失败: {exc}")
+        raise HTTPException(status_code=500, detail=safe_error_detail("更新预设分组失败")) from exc
+
+
+@app.patch("/api/profiles/{profile_id}/launch-defaults", response_model=SaveProfileLaunchDefaultsResponse)
+def save_profile_launch_defaults_endpoint(profile_id: str, req: SaveProfileLaunchDefaultsRequest):
+    """Persist updated default GPU and launch_params defaults into runtimes.json for reuse on next launch."""
+    try:
+        result = save_profile_launch_defaults_config(
+            CONFIG_FILE,
+            profile_id,
+            default_gpu=req.default_gpu,
+            params=req.params,
+        )
+        return SaveProfileLaunchDefaultsResponse(
+            status="success",
+            message="已保存为默认启动参数",
+            profile_id=result["profile_id"],
+            default_gpu=result["default_gpu"],
+            params_saved=result["params_saved"],
+            context_size=result["context_size"],
+            kv_quant=result["kv_quant"],
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=safe_error_detail(str(exc.args[0]))) from exc
+    except (ValueError, LaunchParamError) as exc:
+        raise HTTPException(status_code=400, detail=safe_error_detail(str(exc))) from exc
+    except Exception as exc:
+        logger.error(f"保存默认启动参数失败: {exc}")
+        raise HTTPException(status_code=500, detail=safe_error_detail("保存默认启动参数失败")) from exc
+
+
 # 3. Explicitly launch an instance (Legacy route)
 @app.post("/api/instances/start", response_model=StartResponse)
 def start_instance(req: StartRequest):
-    inst_id, real_pid = _internal_start_profile(
+    inst_id, real_pid, params_applied = _internal_start_profile(
         req.profile,
         req.gpu,
         force_clean_port=req.force_clean_port,
         expected_port_pid=req.expected_port_pid,
+        params=req.params,
     )
-    return StartResponse(status="success", instance_id=inst_id, pid=real_pid)
+    return StartResponse(status="success", instance_id=inst_id, pid=real_pid, params_applied=params_applied)
 
 
 # Core internal stop logic shared by legacy and v1 APIs
@@ -892,7 +1084,7 @@ def stop_instance(instance_id: str):
 
 @app.get("/api/v1/profiles", response_model=V1ProfilesResponse)
 def v1_list_profiles():
-    """List available profiles with safe metadata only."""
+    """List available profiles with safe metadata only, sorted alphabetically."""
     cfg = get_current_config()
     profiles_data: List[V1ProfileSummary] = []
     for profile_id, p in cfg.get("profiles", {}).items():
@@ -905,6 +1097,7 @@ def v1_list_profiles():
                 default_gpu=p.get("default_gpu"),
             )
         )
+    profiles_data.sort(key=lambda item: (str(item.name or item.profile_id).strip().lower(), item.profile_id.lower()))
     return V1ProfilesResponse(profiles=profiles_data)
 
 
@@ -920,11 +1113,13 @@ def v1_start_profile(profile_id: str, req: Optional[V1StartRequest] = None):
     target_gpu = req.gpu if req else None
     force_clean = req.force_clean_port if req else False
     expected_pid = req.expected_port_pid if req else None
+    start_params = req.params if req else None
     _internal_start_profile(
         profile_id,
         target_gpu,
         force_clean_port=force_clean,
         expected_port_pid=expected_pid,
+        params=start_params,
     )
     return get_profile_live_status(profile_id)
 

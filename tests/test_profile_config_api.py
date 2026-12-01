@@ -301,3 +301,40 @@ def test_coerce_port_and_status_overflow_defense(profile_test_env, monkeypatch):
     inst_view = resp.json()["instances"]["inst_port_fallback"]
     assert inst_view["port"] == 8080
 
+
+def test_sort_profiles_alphabetically():
+    """Profiles are sorted by display name (case-insensitive), then key."""
+    from runtime_deck.config import sort_profiles
+
+    raw_profiles = {
+        "z_profile": {"name": "Zeta Model"},
+        "a_profile": {"name": "alpha model"},
+        "b_profile": {"name": "Beta Model"},
+        "m_no_name": {},
+        "A_profile_2": {"name": "Alpha Model 2"},
+    }
+
+    sorted_p = sort_profiles(raw_profiles)
+    keys = list(sorted_p.keys())
+    assert keys == ["a_profile", "A_profile_2", "b_profile", "m_no_name", "z_profile"]
+
+
+def test_api_config_and_v1_profiles_sorted_alphabetically(profile_test_env):
+    """Both /api/config and /api/v1/profiles return profiles sorted alphabetically by name."""
+    client = profile_test_env["client"]
+
+    # In fixture profile_test_env:
+    # "test_qwen": {"name": "Qwen 27B Test"}
+    # "test_bge": {"name": "BGE Small Test"}
+    # "BGE Small Test" (B) must come before "Qwen 27B Test" (Q)
+
+    config_resp = client.get("/api/config")
+    assert config_resp.status_code == 200
+    config_keys = list(config_resp.json()["profiles"].keys())
+    assert config_keys == ["test_bge", "test_qwen"]
+
+    v1_resp = client.get("/api/v1/profiles")
+    assert v1_resp.status_code == 200
+    v1_ids = [p["profile_id"] for p in v1_resp.json()["profiles"]]
+    assert v1_ids == ["test_bge", "test_qwen"]
+

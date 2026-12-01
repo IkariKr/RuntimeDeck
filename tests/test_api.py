@@ -889,6 +889,57 @@ def test_v1_profile_status_identity_mismatch_and_error(client_env):
     assert resp.json()["health"] == "error"
 
 
+def test_get_status_includes_system_memory_and_instance_rss(client_env):
+    """GET /api/status includes system physical memory and instance RSS in MB."""
+    client = client_env["client"]
+    state_mgr = client_env["state_mgr"]
+
+    state_mgr.save_state_atomic({
+        "instances": {
+            "inst_mem_test": {
+                "profile": "qwen_160k",
+                "name": "Qwen3.8-27B",
+                "pid": 555,
+                "create_time": 1000.0,
+                "executable": "llama-server.exe",
+                "gpu": "3080",
+                "gpu_name": "RTX 3080 20G",
+                "started_at": "2026-09-08T12:00:00",
+            }
+        }
+    })
+
+    mock_proc = MagicMock(spec=psutil.Process)
+    mock_proc.create_time.return_value = 1000.0
+    mock_mem_info = MagicMock()
+    mock_mem_info.rss = 1536 * 1024 * 1024  # 1536 MB
+    mock_proc.memory_info.return_value = mock_mem_info
+
+    mock_sys_mem = {
+        "total_mb": 65536,
+        "used_mb": 32768,
+        "free_mb": 32768,
+        "percent": 50.0,
+    }
+
+    with patch("server.get_gpu_metrics", return_value=([], [])), \
+         patch("server.get_system_memory", return_value=mock_sys_mem), \
+         patch("server.check_process_identity", return_value=("match", mock_proc)):
+        resp = client.get("/api/status")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["memory"] is not None
+    assert data["memory"]["total_mb"] == 65536
+    assert data["memory"]["used_mb"] == 32768
+    assert data["memory"]["free_mb"] == 32768
+    assert data["memory"]["percent"] == 50.0
+
+    assert "inst_mem_test" in data["instances"]
+    inst = data["instances"]["inst_mem_test"]
+    assert inst["memory_rss_mb"] == 1536
+
+
 def test_v1_start_profile_success_never_returns_pid_or_launcher(client_env):
     """POST /api/v1/profiles/{id}/start starts instance and returns V1ProfileStatusResponse."""
     client = client_env["client"]

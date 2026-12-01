@@ -77,5 +77,5 @@ def test_script_api_handles_unknown_and_unconfigured_profiles(tmp_path: Path, mo
     assert client.get("/api/profiles/missing/script").status_code == 404
     response = client.get("/api/profiles/demo/script")
     assert response.status_code == 200
-    assert response.json() == {"profile_id": "demo", "filename": None, "language": None, "content": "", "revision": None, "editable": False}
+    assert response.json() == {"profile_id": "demo", "filename": None, "language": None, "content": "", "revision": None, "editable": False, "launch_param_hints": None}
     assert client.put("/api/profiles/demo/script", json={"content": "x", "expected_revision": "x"}).status_code == 400

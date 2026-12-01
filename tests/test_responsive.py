@@ -141,9 +141,11 @@ class TestGpuCardResponsiveCollapse:
         assert "display: flex" in hdr_rules and "justify-content: space-between" in hdr_rules
 
     def test_gpu_process_panel_and_context_menu_contract(self, css_content: str, js_content: str, html_content: str):
-        """GPU cards expose a compact process panel and explicit context-menu action."""
+        """GPU cards expose a compact process panel, max-height cap when expanded, and explicit context-menu action."""
         assert ".gpu-process-row" in css_content
         assert ".gpu-context-menu" in css_content
+        assert ".gpu-card.is-expanded" in css_content
+        assert "max-height: 600px" in css_content
         assert "contextmenu" in js_content
         assert "fetchGpuProcesses" in js_content
         assert "escapeHtml(process" in js_content
@@ -204,7 +206,7 @@ class TestWideScreenReadability:
     """Verify wide screens maintain comfortable reading width without unreadable stretching."""
 
     def test_container_max_width_constrained(self, css_content: str):
-        """Ensure container max-width does not exceed standard reading bounds (48rem / 768px)."""
+        """Ensure container max-width uses bounded wide-screen Bento width (82rem / 1312px)."""
         container_block = re.search(r'\.dashboard-container\s*\{([^}]+)\}', css_content)
         assert container_block is not None
         body_text = container_block.group(1)
@@ -213,8 +215,7 @@ class TestWideScreenReadability:
         max_w_match = re.search(r'max-width\s*:\s*([^;]+);', body_text)
         assert max_w_match is not None, ".dashboard-container must have a max-width"
         max_w_val = max_w_match.group(1).strip()
-        # Should be bounded to 48rem (equivalent to Tailwind max-w-2xl: 768px)
-        assert max_w_val == "48rem", f"Expected max-width of 48rem for comfortable reading, got {max_w_val}"
+        assert max_w_val == "82rem", f"Expected max-width of 82rem for wide Bento layout, got {max_w_val}"
 
     def test_body_centering_for_widescreen(self, css_content: str):
         """Ensure body centers the dashboard container on wide desktop viewports."""
