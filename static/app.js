@@ -1388,7 +1388,9 @@
       })
       .join('');
 
-    container.innerHTML = `${gpuHtml}<span class="filter-chip-sep" aria-hidden="true"></span>${capHtml}`;
+    container.innerHTML = `
+      <div class="segmented-control" role="group" aria-label="显卡筛选">${gpuHtml}</div>
+      <div class="segmented-control" role="group" aria-label="能力与引擎筛选">${capHtml}</div>`;
 
     container.querySelectorAll('[data-filter-gpu]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1409,44 +1411,53 @@
     });
   }
 
-  function renderProfileBadges(meta, runningMap) {
-    const badges = [];
+  function renderProfileBadges(meta, runningMap, options = {}) {
+    const specs = [];
+    if (options.includeEngine && meta.engine) {
+      specs.push(escapeHtml(meta.engine));
+    }
     if (meta.tags && meta.tags.includes('Dual-GPU')) {
-      badges.push('<span class="badge badge-purple">Dual-GPU</span>');
+      specs.push('Dual-GPU');
     } else if (meta.gpu) {
-      badges.push(`<span class="badge badge-gray">${escapeHtml(meta.gpu)}</span>`);
+      specs.push(`RTX ${escapeHtml(meta.gpu)}`);
     }
 
     const hasVision = meta.modalities.includes('Vision');
     const hasText = meta.modalities.includes('Text');
     if (hasVision && hasText) {
-      badges.push('<span class="badge badge-blue">Vision / Text</span>');
+      specs.push('<span class="profile-spec-accent">Vision / Text</span>');
     } else if (hasVision) {
-      badges.push('<span class="badge badge-blue">Vision</span>');
+      specs.push('<span class="profile-spec-accent">Vision</span>');
     } else if (meta.modalities.includes('绘图')) {
-      badges.push('<span class="badge badge-purple">ComfyUI</span>');
+      specs.push('<span class="profile-spec-accent">ComfyUI</span>');
     } else if (hasText) {
-      badges.push('<span class="badge badge-gray">Text</span>');
+      specs.push('Text');
     }
 
     if (meta.contextSize) {
-      badges.push(`<span class="badge badge-gray">${escapeHtml(meta.contextSize)}</span>`);
+      specs.push(escapeHtml(meta.contextSize));
+    }
+    if (options.includeKv && meta.kvQuant) {
+      specs.push(escapeHtml(meta.kvQuant));
     }
 
+    let statusBadgeHtml = '';
     const isSelfRunning = Boolean(runningMap.byProfile[meta.key] && runningMap.byProfile[meta.key].length);
     if (isSelfRunning) {
-      badges.push('<span class="badge badge-green">运行中</span>');
+      if (meta.port !== null && meta.port !== undefined) specs.push(`:${escapeHtml(meta.port)}`);
+      statusBadgeHtml = '<span class="badge badge-green">运行中</span>';
     } else if (meta.port !== null && meta.port !== undefined) {
       const portOccupants = runningMap.byPort[String(meta.port)] || [];
       if (portOccupants.length > 0) {
         const holderName = portOccupants[0].name || portOccupants[0].profile || '其他实例';
-        badges.push(`<span class="badge badge-amber" title="端口 ${escapeHtml(meta.port)} 正被「${escapeHtml(holderName)}」占用">:${escapeHtml(meta.port)} 占用中</span>`);
+        statusBadgeHtml = `<span class="badge badge-amber" title="端口 ${escapeHtml(meta.port)} 正被「${escapeHtml(holderName)}」占用">:${escapeHtml(meta.port)} 占用中</span>`;
       } else {
-        badges.push(`<span class="badge badge-gray font-mono">:${escapeHtml(meta.port)}</span>`);
+        specs.push(`:${escapeHtml(meta.port)}`);
       }
     }
 
-    return badges.join('');
+    const specLineHtml = specs.length ? `<span class="profile-spec-line">${specs.join(' · ')}</span>` : '';
+    return `${specLineHtml}${statusBadgeHtml}`;
   }
 
   function getOrderedConfigGroups() {
@@ -1668,7 +1679,7 @@
           <div class="group-manager-item">
             <div class="group-manager-item-info">
               <span class="group-manager-item-name">${escapeHtml(name)}</span>
-              <span class="badge badge-gray">${count} 个预设</span>
+              <span class="group-manager-item-count">${count} 个预设</span>
             </div>
             <div class="group-manager-item-actions">
               <button type="button" class="group-item-btn" data-group-move="-1" data-group-name="${escapeHtml(name)}" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
@@ -1861,7 +1872,7 @@
                   <button type="button" class="profile-pin-btn ${pinned ? 'is-pinned' : ''}" data-pin-profile="${escapeHtml(meta.key)}" title="${pinned ? '取消置顶' : '置顶到常用'}" aria-label="${pinned ? '取消置顶' : '置顶到常用'}">${pinned ? '★' : '☆'}</button>
                   <span class="profile-option-title">${escapeHtml(meta.name)}</span>
                 </div>
-                <div class="profile-option-badges">${badgesHtml}${inlineGroupSelect}</div>
+                <div class="profile-option-right">${badgesHtml}${inlineGroupSelect}</div>
               </div>`;
           })
           .join('');
@@ -1926,13 +1937,11 @@
 
     const meta = extractProfileMeta(state.selectedProfile, profile);
     const runningMap = getRunningPortMap();
-    const badgesHtml = renderProfileBadges(meta, runningMap);
-    const kvHtml = meta.kvQuant ? `<span class="badge badge-gray">${escapeHtml(meta.kvQuant)}</span>` : '';
-    const engineHtml = `<span class="badge badge-gray">${escapeHtml(meta.engine)}</span>`;
+    const metaHtml = renderProfileBadges(meta, runningMap, { includeEngine: true, includeKv: true });
 
     summaryEl.innerHTML = `
       <div class="selected-profile-name">${escapeHtml(meta.name)}</div>
-      <div class="selected-profile-meta">${engineHtml}${badgesHtml}${kvHtml}</div>`;
+      <div class="selected-profile-meta">${metaHtml}</div>`;
 
     if (groupSel) {
       groupSel.innerHTML = buildGroupSelectOptionsHtml(meta.category);
@@ -2113,7 +2122,7 @@
 
     if (saveBtn) {
       saveBtn.disabled = !state.selectedProfile || !dirty || state.isSavingLaunchDefaults;
-      saveBtn.textContent = state.isSavingLaunchDefaults ? '保存中…' : '💾 保存为默认';
+      saveBtn.textContent = state.isSavingLaunchDefaults ? '保存中...' : '保存为默认';
     }
     if (statusEl) {
       if (overrideMessage) {
@@ -2156,7 +2165,7 @@
       const saveBtn = document.getElementById('btnSaveLaunchDefaults');
       if (saveBtn) {
         saveBtn.disabled = !state.selectedProfile || !hasUnsavedLaunchDefaults();
-        saveBtn.textContent = '💾 保存为默认';
+        saveBtn.textContent = '保存为默认';
       }
     }
   }
@@ -2166,10 +2175,10 @@
     if (!btnStart) return;
     if (state.isStarting) {
       btnStart.setAttribute('disabled', 'true');
-      btnStart.textContent = '⏳ 正在启动中...';
+      btnStart.textContent = '正在启动...';
     } else {
       btnStart.removeAttribute('disabled');
-      btnStart.textContent = '🚀 显式启动选定服务';
+      btnStart.textContent = '显式启动选定服务';
     }
   }
 
